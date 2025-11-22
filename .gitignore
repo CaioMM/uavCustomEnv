@@ -1,0 +1,16 @@
+world-model/results/
+world-model/__pycache__/
+*.pth
+runs/
+results/
+logs/
+.vscode/
+.DS_Store
+*.tmp
+*.temp
+my_region_map.html
+__pycache__/
+logs/
+models/
+performance_plots/
+grid_visualization.png
