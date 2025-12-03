@@ -976,6 +976,7 @@ class UavUfpaEnv(gym.Env):
         Returns:
             observation, reward, done, truncated, info
         """
+        print(f'actions: {actions}')
         assert len(actions) == self.num_uavs * 4, \
             f"Expected {self.num_uavs * 4} actions, got {len(actions)}"
 

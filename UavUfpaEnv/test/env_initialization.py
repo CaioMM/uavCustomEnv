@@ -49,6 +49,30 @@ def test_env_initialization():
         print("Initial Observation:", observation)
         print("Initial Info:", info)
         print(f'SNR Matrix after reset: {env.snr_matrix}')
+        action = env.action_space.sample()
+        observation, reward, done, truncated, info = env.step(action)
+        actionName = []
+        sfs = []
+        tps = []
+        bws = []
+        
+        for uavIdx, uav in enumerate(env.uavs):
+            sfs.append(uav.sf)
+            tps.append(uav.tp)
+            bws.append(uav.bw)
+            
+            # movement action is at index 0 to UAV 1, index 4 to UAV 2, etc.
+            # get movement action for this UAV
+            actionName.append(env.movement_actions[action[0 + uavIdx * 4]])
+                
+
+            print(f'Action taken by UAV {uavIdx}: {env.movement_actions[action[0 + uavIdx * 4]]}, SF: {uav.sf}, TP: {uav.tp}, BW: {uav.bw}')
+    
+        print(f'Position after step: {[uav.grid_id for uav in env.uavs]}')
+        print(f'SNR Matrix after step: {env.snr_matrix}')
+        print(f'Coverage after step: {info["total_coverage"]}, Energy Efficiency after step: {info["global_ee"]}')
+        print(f'Step {s+1} - Action taken: {action}, Reward: {reward}, Done: {done}, Truncated: {truncated}, Info: {info}')
+        print("-" * 50)
     
 if __name__ == "__main__":
     test_env_initialization()
