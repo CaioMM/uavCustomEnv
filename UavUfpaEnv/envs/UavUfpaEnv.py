@@ -34,6 +34,7 @@ class UavUfpaEnv(gym.Env):
                  coverage_reward_weight: float = 1.0,
                  seed: int = None,
                  debug: bool = False,
+                 debug_step: bool = False,
                  evaluate_mode: bool = False,
                  render_mode: Optional[str] = None,
                  verbose: bool = False
@@ -49,6 +50,7 @@ class UavUfpaEnv(gym.Env):
         self.step_count = 0
         self.max_episode_steps = max_episode_steps
         self.debug = debug
+        self.debug_step = debug_step
         self.verbose = verbose
         self.evaluate_mode = evaluate_mode
         self.lambda_max = lambda_max
@@ -976,9 +978,15 @@ class UavUfpaEnv(gym.Env):
         Returns:
             observation, reward, done, truncated, info
         """
-        print(f'actions: {actions}')
+
+        if self.debug_step: 
+            print(f"\n=== Step {self.step_count} ===")
+            print(f'Actions received: {actions}')
+        # assert actions is None or len(actions) > 0, "Actions cannot be None or empty"
         assert len(actions) == self.num_uavs * 4, \
             f"Expected {self.num_uavs * 4} actions, got {len(actions)}"
+
+        reward = 0.0
 
         self._mobility_nodes()
 
@@ -989,11 +997,13 @@ class UavUfpaEnv(gym.Env):
         done = False
         truncated = self.step_count >= self.max_episode_steps
 
-        collision_detected = False
-        # Step 1: Process all UAV actions
+        # Step 1: Process intended UAVs movements and update uav params
+        oob_detected = [False] * self.num_uavs
+        intended_grid_ids = [0] * self.num_uavs
         for uav_idx in range(self.num_uavs):
+            
             move_action, sf_idx, tp_idx, bw_idx = actions[uav_idx]
-
+            
             # Update UAV communication parameters
             if (self.uavs[uav_idx].sf != self.sfs[sf_idx]):
                 self.uavs[uav_idx].sf = self.sfs[sf_idx]
@@ -1001,123 +1011,78 @@ class UavUfpaEnv(gym.Env):
                 self.uavs[uav_idx].tp = self.tp_values[tp_idx]
             if (self.uavs[uav_idx].bw != self.bw_values[bw_idx]):
                 self.uavs[uav_idx].bw = self.bw_values[bw_idx]
-
             self.uav_params[uav_idx, 0] = (self.uavs[uav_idx].sf - 7) / (12 - 7)  # SF normalized between 0 and 1
             self.uav_params[uav_idx, 1] = (self.uavs[uav_idx].tp - min(self.tp_values)) / (max(self.tp_values) - min(self.tp_values))  # TP normalized
             self.uav_params[uav_idx, 2] = ([125, 250, 500].index(self.uavs[uav_idx].bw)) / 2
 
-            # Process movement move_action == 4: hover
-            if move_action == 4:
-                
-                row, col = self.grid_id_to_row_col(self.uavs[uav_idx].grid_id)
-                norm_row = row / (self.grid_size - 1)
-                norm_col = col / (self.grid_size - 1)
-                self.uav_positions[uav_idx, :] = np.array([norm_row, norm_col])
-
-                self._update_uav_snr(uav_idx)
-                continue # skip the rest of the loop
-
             action_name = self.movement_actions[move_action]
-            new_grid_id = self.get_adjacent_cells(self.uavs[uav_idx].grid_id, action_name)
+            if action_name == 'hover':
+                intended_grid_ids[uav_idx] = self.uavs[uav_idx].grid_id
+                if self.debug_step:
+                    print(f'UAV {uav_idx} hovering at grid {self.uavs[uav_idx].grid_id}')
+                continue  # No movement
+            else:
+                new_grid_id = self.get_adjacent_cells(self.uavs[uav_idx].grid_id, action_name)
+                if self.debug_step:
+                    print(f'UAV {uav_idx} attempting to move {action_name} from grid {self.uavs[uav_idx].grid_id}')
+                if new_grid_id is not None:
+                    intended_grid_ids[uav_idx] = new_grid_id
+                    if self.debug_step:
+                        print(f'  -> Valid move to grid {new_grid_id}')
+                else:
+                    if self.debug_step:
+                        print(f'  -> Invalid move, staying in grid {self.uavs[uav_idx].grid_id}')
+                    intended_grid_ids[uav_idx] = self.uavs[uav_idx].grid_id  # No movement
+                    oob_detected[uav_idx] = True
 
-            if new_grid_id is not None:
-                
-                # check for collision with other UAVs
-                collision = any(
-                    other_uav.grid_id == new_grid_id
-                    for other_uav in self.uavs if other_uav != self.uavs[uav_idx]
-                )
-
-                if collision:
-                    collision_detected = True
-                    if self.debug:
-                        print(f"Collision detected: UAV {uav_idx} at grid {new_grid_id}.")
-                    break  # Exit the loop on collision
-
-                # Move UAV
-                new_lat, new_lon = self.grid_id_to_coord(new_grid_id)
+        # Step 2:Check for collisions
+        collision_detected = False
+        if len(intended_grid_ids) != len(set(intended_grid_ids)):
+            collision_detected = True
+            if collision_detected:
+                if self.debug:
+                    print(f'Collision detected among intended UAV positions: {intended_grid_ids}')
+                reward = -1 # Collision penalty
+                # keep the UAVs in their previous positions
+        else:
+            # No collision, Apply movement
+            for uav_idx in range(self.num_uavs):
+                self.uavs[uav_idx].grid_id = intended_grid_ids[uav_idx]
+                new_lat, new_lon = self.grid_id_to_coord(intended_grid_ids[uav_idx])
                 self.uavs[uav_idx].latitude = new_lat
                 self.uavs[uav_idx].longitude = new_lon
-                self.uavs[uav_idx].grid_id = new_grid_id
+                self.uavs[uav_idx].grid_id = intended_grid_ids[uav_idx]
                 
                 row, col = self.grid_id_to_row_col(self.uavs[uav_idx].grid_id)    
                 norm_row = row / (self.grid_size - 1)
                 norm_col = col / (self.grid_size - 1)
                 self.uav_positions[uav_idx, :] = np.array([norm_row, norm_col])
 
-                self._update_uav_snr(uav_idx)
+        # Step 3:update SNR for all UAVs and apply OOB penalty
+        for uav_idx in range(self.num_uavs):
+            self._update_uav_snr(uav_idx)
+            reward += -1 if oob_detected[uav_idx] else 0  # OOB penalty
 
-            else:
-                self._update_uav_snr(uav_idx)
-                row, col = self.grid_id_to_row_col(self.uavs[uav_idx].grid_id)
-                norm_row = row / (self.grid_size - 1)
-                norm_col = col / (self.grid_size - 1)
-                self.uav_positions[uav_idx, :] = np.array([norm_row, norm_col])
-                # Invalid move (out of bounds)
-                if self.verbose:
-                    print(f'Invalid move: UAV {uav_idx} attempted {action_name} from grid {self.uavs[uav_idx].grid_id}.')
-                
-                associations, _, coverage_metrics = self._associate_endnodes_to_uavs()
-                self._apply_uav_parameters_to_endnodes(associations)
-                individual_ee, global_ee = self._calculate_energy_efficiency()
-                
-                done = True
-                observation = self._get_obs()
-                info = self._get_info()
-
-                info['individual_ee'] = individual_ee
-                info['global_ee'] = global_ee
-                info['associations'] = associations
-                info['total_coverage'] = coverage_metrics['total_coverage']
-                info['coverage_shared_fraction'] = coverage_metrics['shared_coverage']
-                info['coverage_matrix'] = coverage_metrics['coverage_matrix']
-                info['termination_reason'] = 'out_of_bounds'
-                return observation, -10.0, done, truncated, info
-
-        # Handle Collision
-        if collision_detected:
-            if self.verbose:
-                print(f'Collision detected during step {self.step_count}, terminating episode.')
-            for uav_idx in range(self.num_uavs):
-                row, col = self.grid_id_to_row_col(self.uavs[uav_idx].grid_id)    
-                norm_row = row / (self.grid_size - 1)
-                norm_col = col / (self.grid_size - 1)
-                self.uav_positions[uav_idx, :] = np.array([norm_row, norm_col])
-
-                self.snr_matrix[uav_idx, :] = np.array(list(self.uavs[uav_idx].snr.values()))
-            
-            associations, _, coverage_metrics = self._associate_endnodes_to_uavs()
-            self._apply_uav_parameters_to_endnodes(associations)
-            individual_ee, global_ee = self._calculate_energy_efficiency()
-
-            done = True
-            observation = self._get_obs()
-            info = self._get_info()
-
-            info['individual_ee'] = individual_ee
-            info['global_ee'] = global_ee
-            info['associations'] = associations
-            info['total_coverage'] = coverage_metrics['total_coverage']
-            info['coverage_shared_fraction'] = coverage_metrics['shared_coverage']
-            info['coverage_matrix'] = coverage_metrics['coverage_matrix']
-            info['termination_reason'] = 'collision'
-
-            return observation, -10.0, done, truncated, info
-        
-        # Step 2: Associate endnodes to UAVs
+        # Step 4: Associate endnodes to UAVs based on new positions and detect if any endnode is unserved
         associations, _, coverage_metrics = self._associate_endnodes_to_uavs()
+        if self.debug_step:
+            print(f'Associations after step: {associations}')
         flagAssociations = False
         for association in associations.values():
-            if len(association) is None or len(association) == 0:
+            if len(association) is None or len(association) <= 1:
                 flagAssociations = True
                 break
 
-        # Step 3: Apply UAV parameters to associated endnodes
+        # Step 5: Apply UAV parameters to associated endnodes
         self._apply_uav_parameters_to_endnodes(associations)
-            
-        # Step 6: Calculate rewards
-        individual_ee, global_ee = self._calculate_energy_efficiency()
 
+        # Step 6: Calculate energy efficiency and update reward
+        individual_ee, global_ee = self._calculate_energy_efficiency()
+        
+        reward += np.sum(individual_ee/1e7) if not flagAssociations else np.sum(individual_ee/1e7) * 0.5 # Scale EE to manageable reward range
+        if self.debug_step:
+            print(f'Reward components: EE reward {np.sum(individual_ee/1e7)}, OOB penalty { -1 * sum(oob_detected)}, Collision penalty {reward if collision_detected else 0}, total Reward {reward}')
+        
         # Step 7: Build observation for reward shaping and agent consumption
         observation = self._get_obs()
         
@@ -1126,44 +1091,55 @@ class UavUfpaEnv(gym.Env):
         coverage_matrix = coverage_metrics['coverage_matrix']
 
         # Add proximity penalty for spatial distribution
-        proximity_penalty, distances = self._calculate_proximity_penalty()
+        # proximity_penalty, distances = self._calculate_proximity_penalty()
 
-        # Normalize for stable training
-        reward = global_ee / 1e7 if flagAssociations == False else (global_ee * 0.5) / 1e7
-        # reward += proximity_penalty * self.proximity_penalty_weight
-        # reward += (coverage_fraction - shared_coverage_fraction) * self.coverage_reward_weight 
 
         info = self._get_info()
         info['individual_ee'] = individual_ee
         info['global_ee'] = global_ee
         info['associations'] = associations
-        info['uav_distances'] = distances
-        info['proximity_penalty'] = proximity_penalty
+        # info['uav_distances'] = distances
+        # info['proximity_penalty'] = proximity_penalty
         info['total_coverage'] = coverage_fraction
         info['coverage_shared_fraction'] = shared_coverage_fraction
         info['coverage_matrix'] = coverage_matrix.astype(int)
 
-        if self.verbose:
-            print(f"\n=== Step {self.step_count} ===")
-            print(f"Actions: {actions}")
-            print(f"Associations: {associations}")
-            print(f"Individual ee: {individual_ee}")
-            print(f"Global ee: {global_ee:.2e}")
-            print(f"Normalized reward: {reward:.4f}")
+        if self.debug_step:
             covered = np.sum(observation['coverage_status'])
             print(f"Coverage: {covered}/{len(self.endnodes)} endnodes")
             coverage_component = (coverage_fraction - shared_coverage_fraction) * self.coverage_reward_weight
             print(f"Coverage fraction contribution: {coverage_component:.4f}")
             print(f"Shared coverage fraction: {shared_coverage_fraction:.4f}")
-            print(f"UAV Distances: {distances}")
+            # print(f"UAV Distances: {distances}")
             print(f'UAV Grid Positions: {[self.uavs[uav_idx].grid_id for uav_idx in range(self.num_uavs)]}')
             print(f'SNR Matrix:\n{self.snr_matrix}')
+            print(f'UAV Params: {self._denormalize_uav_params()}')
 
         if self.render_mode is not None:
             self.render()
         
         return observation, reward, done, truncated, info
+        
 
+    def _denormalize_uav_params(self) -> list:
+        """
+        Denormalize UAV parameters from [0,1] to actual values.
+        Args:
+            normalized_params: np.ndarray of shape (num_uavs, 3) with normalized [sf, tp, bw]
+        Returns:
+            list: List of tuples [(sf, tp, bw), ...] for each UAV
+        """
+        denormalized_params = {}
+        for uav_idx in range(self.uav_params.shape[0]):
+            norm_sf, norm_tp, norm_bw = self.uav_params[uav_idx]
+            sf = int(round(norm_sf * (12 - 7) + 7))
+            tp = int(round(norm_tp * (max(self.tp_values) - min(self.tp_values)) + min(self.tp_values)))
+            bw_index = int(round(norm_bw * 2))
+            bw = [125, 250, 500][bw_index]
+            denormalized_params[uav_idx] = (sf, tp, bw)
+
+        return denormalized_params
+    
     def render(self, show=True):
         """
         Render the environment using matplotlib (single window, updatable).

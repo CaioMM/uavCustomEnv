@@ -8,9 +8,9 @@ def test_env_initialization():
         max_episode_steps=100,
         grid_size=10,
         lambda_max=5,
-        debug=False,
+        debug_step=True,
         evaluate_mode=True,
-        seed=42
+        seed=42,
     )
 
     print("Checking environment initialization...")
