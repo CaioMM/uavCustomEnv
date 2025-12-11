@@ -120,4 +120,18 @@ def render_environment_matplotlib(endnodes, bus_route, boat_route, ufpa_coords, 
         plt.draw()
         plt.pause(0.1)
 
-    return ax
+    # Convert Matplotlib figure to an RGB array
+    fig = ax.figure
+    fig.canvas.draw()
+
+    w, h = fig.canvas.get_width_height()
+    buf = np.frombuffer(fig.canvas.tostring_argb(), dtype=np.uint8)
+
+    rgba = buf.reshape((h, w, 4))
+
+    # Convert ARGB → RGB
+    rgb = rgba[:, :, 1:]   # drop alpha
+
+    frame = rgb
+
+    return frame

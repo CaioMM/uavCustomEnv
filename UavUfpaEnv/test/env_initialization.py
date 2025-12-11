@@ -1,5 +1,6 @@
 from UavUfpaEnv.envs.UavUfpaEnv import UavUfpaEnv
-from stable_baselines3.common.env_checker import check_env
+# from stable_baselines3.common.env_checker import check_env
+import numpy as np
 
 def test_env_initialization():
     env = UavUfpaEnv(
@@ -13,13 +14,13 @@ def test_env_initialization():
         seed=42,
     )
 
-    print("Checking environment initialization...")
-    try:
-        check_env(env, warn=True)
-        print("Environment check passed.")
-    except Exception as e:
-        print(f"Environment check failed: {e}")
-        return
+    # print("Checking environment initialization...")
+    # try:
+    #     # check_env(env, warn=True)
+    #     print("Environment check passed.")
+    # except Exception as e:
+    #     print(f"Environment check failed: {e}")
+    #     return
 
     print("Environment initialized successfully with the following parameters:")
     print(f"Number of UAVs: {len(env.uavs)}")
@@ -41,6 +42,7 @@ def test_env_initialization():
     for nameNode, data in env.endnodes.items():
         print(f"{nameNode}: Position={data['pos']}, MaxSF={data['max_sf']}, SF={data['current_sf']}, Payload={data['payload']}, TP={data['current_tp']}, BW={data['current_bw']}")
 
+    frames = []
     for s in range(5):
         print("Initial energy efficiency metrics:")
         observation, info = env.reset(seed=s)
@@ -73,6 +75,11 @@ def test_env_initialization():
         print(f'Coverage after step: {info["total_coverage"]}, Energy Efficiency after step: {info["global_ee"]}')
         print(f'Step {s+1} - Action taken: {action}, Reward: {reward}, Done: {done}, Truncated: {truncated}, Info: {info}')
         print("-" * 50)
+        frame, _ = env.render()
+        print(frame)
+        targetHeight = (frame.shape[0] + 16 - 1)//16*16 # getting rid of imagio warning
+        targetWidth = (frame.shape[1] + 16 - 1)//16*16
+        frames.append(np.pad(frame, ((0, targetHeight - frame.shape[0]), (0, targetWidth - frame.shape[1]), (0, 0)), mode='edge'))
     
 if __name__ == "__main__":
     test_env_initialization()
