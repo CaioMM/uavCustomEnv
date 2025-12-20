@@ -559,14 +559,14 @@ class UavUfpaEnv(gym.Env):
         best_snr_per_endnode = np.max(self.snr_matrix, axis=0)
         best_snr_linear = 10 ** (best_snr_per_endnode / 10)
 
-        rewards = np.zeros(self.num_uavs)
+        individual_ee = np.zeros(self.num_uavs)
 
         for uav_idx, uav in enumerate(self.uavs):
             associated_endnodes = uav.associated_endnodes
 
-            if len(associated_endnodes) == 0:
-                rewards[uav_idx] = -1.0 # Penalty for not covering any endnode
-                continue
+            # if len(associated_endnodes) == 0:
+            #     rewards[uav_idx] = -1.0 # Penalty for not covering any endnode
+            #     continue
 
             total_data_rate = 0.0
             total_power = 0.0
@@ -642,13 +642,13 @@ class UavUfpaEnv(gym.Env):
 
             # Energy efficiency (Eq. 5) for this UAV
             if total_power > 0:
-                rewards[uav_idx] = total_data_rate / (total_power + self.circuit_power)
+                individual_ee[uav_idx] = total_data_rate / (total_power + self.circuit_power)
             else:
-                rewards[uav_idx] = 0  # Penalty for zero power consumption
+                individual_ee[uav_idx] = 0  # Penalty for zero power consumption
 
-        global_reward = np.sum(rewards)
+        global_ee = np.sum(individual_ee)
 
-        return rewards, global_reward
+        return individual_ee, global_ee
 
     def _get_uav_distances(self):
         """
@@ -1042,7 +1042,7 @@ class UavUfpaEnv(gym.Env):
             if collision_detected:
                 if self.debug:
                     print(f'Collision detected among intended UAV positions: {intended_grid_ids}')
-                reward = -1 # Collision penalty
+                reward += -0.5 # Collision penalty
                 # keep the UAVs in their previous positions
         else:
             # No collision, Apply movement
@@ -1061,7 +1061,7 @@ class UavUfpaEnv(gym.Env):
         # Step 3:update SNR for all UAVs and apply OOB penalty
         for uav_idx in range(self.num_uavs):
             self._update_uav_snr(uav_idx)
-            reward += -1 if oob_detected[uav_idx] else 0  # OOB penalty
+            reward += -0.05 if oob_detected[uav_idx] else 0  # OOB penalty
 
         # Step 4: Associate endnodes to UAVs based on new positions and detect if any endnode is unserved
         associations, _, coverage_metrics = self._associate_endnodes_to_uavs()
@@ -1069,19 +1069,28 @@ class UavUfpaEnv(gym.Env):
             print(f'Associations after step: {associations}')
         flagAssociations = False
         for association in associations.values():
-            if len(association) is None or len(association) <= 1:
+            if len(association) is None or len(association) < 1:
                 flagAssociations = True
                 break
+
+        reward += -0.1 if flagAssociations else 0  # Penalty for unserved endnodes
 
         # Step 5: Apply UAV parameters to associated endnodes
         self._apply_uav_parameters_to_endnodes(associations)
 
         # Step 6: Calculate energy efficiency and update reward
         individual_ee, global_ee = self._calculate_energy_efficiency()
+
+        # C = log(1 + 75th_percentile_EE_random_policy)
+        C = 1.2 * 14.0146 # Normalization constant equivalent to 75th percentile of EE observed in a random policy over 100 episodes and 100 steps.
+
+        ee_reward = np.tanh(np.log1p(global_ee)/C) # EE reward component
+        # this keeps reward obtained from EE in the range [0,1]
         
-        reward += np.sum(individual_ee/1e7) if not flagAssociations else np.sum(individual_ee/1e7) * 0.5 # Scale EE to manageable reward range
-        if self.debug_step:
-            print(f'Reward components: EE reward {np.sum(individual_ee/1e7)}, OOB penalty { -1 * sum(oob_detected)}, Collision penalty {reward if collision_detected else 0}, total Reward {reward}')
+        reward += ee_reward
+        
+        # if self.debug_step:
+        # print(f'Reward components: EE reward {ee_reward}, OOB penalty { -0.1 * sum(oob_detected)}, Collision penalty {-0.5 if collision_detected else 0}, total Reward {reward}')
         
         # Step 7: Build observation for reward shaping and agent consumption
         observation = self._get_obs()
